@@ -228,6 +228,19 @@ Invoke-RestMethod -Uri "http://localhost:32241/api/v1/safetymonitor/0/issafe?Cli
 }
 ```
 
+## ASCOM Device IDs
+
+The UniqueIDs this proxy advertises for its Alpaca devices in `/management/v1/configureddevices`.
+See also the [ASCOM Device IDs card](./WEB_INTERFACE.md#proxy-tab) in the web UI.
+
+**Endpoints:**
+- `GET /api/v1/alpaca/ids` - The current IDs:
+  `{"ids":{"switch":"...","observingConditions":"...","safetyMonitor":"..."},"legacy":false}`.
+  `legacy` is `true` while the install still uses the IDs every SV241 shared before they became
+  configurable.
+- `POST /api/v1/alpaca/regenerate-ids` - Replace all three IDs with new random GUIDs and save
+  them. Returns the same shape. ASCOM clients see the devices as new ones afterwards.
+
 ## Configuration Profiles
 
 Named, manually-saved snapshots of one box's configuration (firmware config + that box's own

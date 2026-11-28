@@ -22,6 +22,7 @@ Here is an example of the `proxy_config.json` file structure:
   "telemetryInterval": 10,
   "enableAlpacaVoltageControl": false,
   "enableAlpacaDiscovery": true,
+  "discoveryPort": 32227,
   "enableMasterPower": false,
   "reportPendingOffAsOff": false,
   "switchNames": {
@@ -84,7 +85,8 @@ Here is an example of the `proxy_config.json` file structure:
 *   `enableAlpacaVoltageControl` (boolean): When `true`, the adjustable voltage output can be controlled as a slider (0-15V) via ASCOM. When `false`, it behaves as a simple on/off switch. Default is `false`.
     > [!CAUTION]
     > If this setting is `false` (Switch Mode), ensure that the Adjustable Output has a pre-configured voltage > 0V (e.g., set via Web Interface or Startup Config). If the port is at 0V, switching it "ON" via ASCOM will technically succeed but remain at 0V, potentially causing ASCOM clients to time out or report failure because they don't see a voltage increase.
-*   `enableAlpacaDiscovery` (boolean): When `true`, the proxy responds to Alpaca discovery packets on UDP port 32227. This allows astronomy software like NINA to find the device automatically. If you have other Alpaca servers on the same PC, you may need to disable this to avoid port conflicts. Default is `true`.
+*   `enableAlpacaDiscovery` (boolean): When `true`, the proxy responds to Alpaca discovery packets on the discovery port (`discoveryPort`, UDP 32227 by default). This allows astronomy software like NINA to find the device automatically. The proxy shares the discovery port with other Alpaca servers on the same PC, as the Alpaca specification requires, so you only need to disable this if another program holds the port exclusively. Default is `true`.
+*   `discoveryPort` (integer): The UDP port the discovery responder listens on. Leave it at `32227` unless another program needs that port or you run separate Alpaca discovery networks - clients must broadcast to the same port. A missing or invalid value (outside 1-65535) falls back to `32227`. Takes effect after a restart of the proxy. Default is `32227`.
 *   `enableMasterPower` (boolean): When `true`, a "Master Power" switch is exposed via ASCOM that controls all outputs simultaneously. Default is `false`.
 *   `reportPendingOffAsOff` (boolean): When `true`, ASCOM clients are told a switch is already "Off" while a configured Delay Off is still counting down, so a client that waits for the new state doesn't time out. The output itself stays powered until the delay has elapsed, and the Web UI keeps showing the real state with a countdown marker. When `false`, the switch reports the actual state (still "On") for the whole delay. A pending Delay On is never reported early. Default is `false`. See [Troubleshooting](TROUBLESHOOTING.md#switch-reports-on-before-the-output-is-actually-on).
 *   `switchNames` (object): A map that allows you to assign custom, user-friendly names to the internal switch identifiers. The `key` is the internal name (e.g., `"dc1"`) and the `value` is the custom name you want to see in ASCOM clients and the web interface.

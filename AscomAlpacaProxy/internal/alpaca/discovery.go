@@ -25,7 +25,7 @@ func RespondToDiscovery() {
 	pc, err := lc.ListenPacket(context.Background(), "udp4", udpAddress)
 	if err != nil {
 		logger.Error("Discovery: Could not listen on UDP address '%s': %v", udpAddress, err)
-		logger.Info("HINT: This may be caused by another Alpaca application running, or a permissions issue.")
+		logger.Info("HINT: Another program may hold this UDP port without allowing it to be shared, or the listen address is not available. You can change the Discovery Port in the Proxy settings.")
 		return
 	}
 	conn := pc.(*net.UDPConn)

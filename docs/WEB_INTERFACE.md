@@ -155,13 +155,15 @@ firmware settings) for a box.
 Configure the proxy application itself:
 *   **Connection:** Serial port settings, auto-detection toggle.
 *   **Network:** Listen address, port, and log level.
-*   **Discovery Service:** Enable or disable the Alpaca discovery responder (UDP port 32227). Recommended to keep enabled unless multiple Alpaca servers are running on the same machine and causing port conflicts.
+*   **Discovery Service:** Enable or disable the Alpaca discovery responder. Recommended to keep enabled: the proxy shares the discovery port with other Alpaca servers on the same machine, so it only needs to be disabled if another program holds the port exclusively.
+*   **Discovery Port:** The UDP port for Alpaca discovery (default 32227). Change it only if another program needs the port or you run separate discovery networks - clients must use the same port. Greyed out while the Discovery Service is disabled; takes effect after a restart.
 *   **ASCOM Features:**
     - *Voltage Slider:* Enable/disable analog control for the adjustable output (0-15V).
     - *Master Power:* Expose a virtual switch to control all outputs at once.
     - *Report a pending delayed switch-off as "Off":* While a Delay Off counts down, tell ASCOM clients the switch is already Off so they don't time out waiting for it. The output stays powered until the delay has elapsed, and the Web UI keeps showing the real state. Off by default; see [Troubleshooting](TROUBLESHOOTING.md#switch-reports-on-before-the-output-is-actually-on).
     - *Persistent Lens Temp:* Keep the Lens Temperature sensor exposed to ASCOM even in manual mode (handy for monitoring without PID).
 *   **Telemetry:** Configure history retention period.
+*   **ASCOM Device IDs:** Shows the UniqueIDs ASCOM clients (e.g. N.I.N.A.) use to recognise this proxy's devices. Every SV241 proxy on the same network needs its own IDs. New installs get random IDs; installs upgraded from an older version keep the IDs every SV241 used to share, so existing client setups keep working. **Generate** replaces them with new random IDs right away (no Save needed) - ASCOM clients then see the devices as new ones and have to be set up again. The IDs are not part of a backup restore, so restoring a backup on another PC does not copy this one's identity.
 
 ### System Tab
 Maintenance and backup functions:
