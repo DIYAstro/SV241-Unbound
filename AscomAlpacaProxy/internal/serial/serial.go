@@ -1141,6 +1141,85 @@ func FetchFirmwareVersion() {
 	// Older firmware builds don't report "mac" yet - SetActiveDeviceSerial no-ops on "" rather
 	// than clobbering whatever profile (if any) was already active.
 	config.SetActiveDeviceSerial(versionResponse.Mac)
+
+	FetchI2CDiagnostics()
+}
+
+// FetchI2CDiagnostics asks the firmware for its I2C bus snapshot and writes it to the log, so
+// "voltage/current/ambient show 0" can be traced to a stuck bus or a missing sensor.
+// Older firmware doesn't know the command; that is only a debug line.
+func FetchI2CDiagnostics() {
+	resp, err := SendCommand(`{"get":"i2c"}`, false, 0)
+	if err != nil {
+		logger.Debug("Could not get I2C diagnostics: %v", err)
+		return
+	}
+	msg, problem, err := formatI2CDiag(resp)
+	if err != nil {
+		logger.Debug("I2C diagnostics not available: %v", err)
+		return
+	}
+	if problem {
+		logger.Warn("%s", msg)
+	} else {
+		logger.Info("%s", msg)
+	}
+}
+
+// formatI2CDiag turns the firmware's {"get":"i2c"} reply into a log line. problem is true when a
+// line is low, a sensor is currently missing or no address answers.
+func formatI2CDiag(resp string) (msg string, problem bool, err error) {
+	var r struct {
+		Error string `json:"error"`
+		I2C   *struct {
+			SDA     int   `json:"sda"`
+			SCL     int   `json:"scl"`
+			Found   []int `json:"found"`
+			BootIna int   `json:"boot_ina"`
+			BootSht int   `json:"boot_sht"`
+			Ina     int   `json:"ina"`
+			Sht     int   `json:"sht"`
+			Retries int   `json:"retries"`
+		} `json:"i2c"`
+	}
+	if err := json.Unmarshal([]byte(resp), &r); err != nil {
+		return "", false, fmt.Errorf("invalid I2C diagnostics response: %w", err)
+	}
+	if r.I2C == nil {
+		if r.Error != "" {
+			return "", false, fmt.Errorf("device reported error: %s", r.Error)
+		}
+		return "", false, errors.New("response has no i2c object")
+	}
+	d := r.I2C
+	level := func(v int) string {
+		if v != 0 {
+			return "high"
+		}
+		return "low"
+	}
+	addrs := "none"
+	if len(d.Found) > 0 {
+		parts := make([]string, len(d.Found))
+		for i, a := range d.Found {
+			parts[i] = fmt.Sprintf("0x%02X", a)
+		}
+		addrs = strings.Join(parts, ", ")
+	}
+	sensor := func(name string, now, boot int) string {
+		switch {
+		case now == 0:
+			return name + "=missing"
+		case boot == 0:
+			return name + "=ok (missing at boot)"
+		}
+		return name + "=ok"
+	}
+	msg = fmt.Sprintf("I2C diagnostics: SDA=%s SCL=%s, responding: %s, %s, %s, retries=%d",
+		level(d.SDA), level(d.SCL), addrs, sensor("INA219", d.Ina, d.BootIna),
+		sensor("SHT40", d.Sht, d.BootSht), d.Retries)
+	problem = d.SDA == 0 || d.SCL == 0 || d.Ina == 0 || d.Sht == 0 || len(d.Found) == 0
+	return msg, problem, nil
 }
 
 func logMemoryStatus(data map[string]interface{}) {

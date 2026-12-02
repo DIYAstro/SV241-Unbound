@@ -327,3 +327,37 @@ func TestComputeSafetyStatus(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatI2CDiag(t *testing.T) {
+	tests := []struct {
+		name        string
+		resp        string
+		wantMsg     string
+		wantProblem bool
+		wantErr     bool
+	}{
+		{"all ok", `{"i2c":{"sda":1,"scl":1,"found":[64,68],"boot_ina":1,"boot_sht":1,"ina":1,"sht":1,"retries":0}}`,
+			"I2C diagnostics: SDA=high SCL=high, responding: 0x40, 0x44, INA219=ok, SHT40=ok, retries=0", false, false},
+		{"ina missing", `{"i2c":{"sda":1,"scl":1,"found":[68],"boot_ina":0,"boot_sht":1,"ina":0,"sht":1,"retries":2}}`,
+			"I2C diagnostics: SDA=high SCL=high, responding: 0x44, INA219=missing, SHT40=ok, retries=2", true, false},
+		{"sda low", `{"i2c":{"sda":0,"scl":1,"found":[],"boot_ina":0,"boot_sht":0,"ina":0,"sht":0,"retries":1}}`,
+			"I2C diagnostics: SDA=low SCL=high, responding: none, INA219=missing, SHT40=missing, retries=1", true, false},
+		{"empty found only", `{"i2c":{"sda":1,"scl":1,"found":[],"boot_ina":1,"boot_sht":1,"ina":1,"sht":1,"retries":0}}`,
+			"I2C diagnostics: SDA=high SCL=high, responding: none, INA219=ok, SHT40=ok, retries=0", true, false},
+		{"missing at boot, found later", `{"i2c":{"sda":1,"scl":1,"found":[64,68],"boot_ina":0,"boot_sht":1,"ina":1,"sht":1,"retries":3}}`,
+			"I2C diagnostics: SDA=high SCL=high, responding: 0x40, 0x44, INA219=ok (missing at boot), SHT40=ok, retries=3", false, false},
+		{"old firmware error", `{"error":"unknown command"}`, "", false, true},
+		{"broken json", `{"i2c":`, "", false, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, problem, err := formatI2CDiag(tc.resp)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if msg != tc.wantMsg || problem != tc.wantProblem {
+				t.Errorf("got (%q, %v), want (%q, %v)", msg, problem, tc.wantMsg, tc.wantProblem)
+			}
+		})
+	}
+}

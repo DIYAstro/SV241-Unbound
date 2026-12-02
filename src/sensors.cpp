@@ -141,7 +141,9 @@ static MedianFilterBuf ds18b20_temp_filter;
 // detailed rationale below) and returns whether it responded. Extracted out of setup_sensors()
 // so attempt_i2c_bus_recovery() can re-run the exact same sequence after a bus reset, without
 // duplicating it.
-static bool init_ina219() {
+// log_missing: print the "not found" warning (boot and bus recovery) - false for the periodic retry,
+// so a missing sensor doesn't repeat its warning every few seconds.
+static bool init_ina219(bool log_missing = true) {
   bool ok = ina219.begin();
   if (ok) {
     // The Adafruit library's begin() function calls setCalibration_32V_2A(), which assumes a 0.1 Ohm shunt.
@@ -183,7 +185,7 @@ static bool init_ina219() {
     Wire.write((INA219_CALIB_VALUE >> 8) & 0xFF);
     Wire.write(INA219_CALIB_VALUE & 0xFF);
     Wire.endTransmission();
-  } else {
+  } else if (log_missing) {
     log_line_locked("{\"warn\":\"INA219 sensor not found\"}");
   }
   return ok;
@@ -191,12 +193,12 @@ static bool init_ina219() {
 
 // Initializes the SHT40 and returns whether it responded. Extracted for the same reason as
 // init_ina219() above.
-static bool init_sht40() {
+static bool init_sht40(bool log_missing = true) {
   bool ok = sht40.begin();
   if (ok) {
     sht40.setPrecision(SHT4X_HIGH_PRECISION);
     sht40.setHeater(SHT4X_NO_HEATER);
-  } else {
+  } else if (log_missing) {
     log_line_locked("{\"warn\":\"SHT40 sensor not found\"}");
   }
   return ok;
@@ -228,13 +230,7 @@ static bool probe_ina219() {
 // slave stuck mid-byte-plus-ack) until the slave releases SDA, generate a manual STOP, then
 // reinitialize the bus and both I2C devices. Rate-limited by I2C_RECOVERY_COOLDOWN_MS so a truly
 // dead device/bus doesn't cause this to run on every single failed read.
-static void attempt_i2c_bus_recovery() {
-  unsigned long now = millis();
-  if (now - last_i2c_recovery_attempt_ms < I2C_RECOVERY_COOLDOWN_MS) return;
-  last_i2c_recovery_attempt_ms = now;
-
-  log_line_locked("{\"warn\":\"Attempting I2C bus recovery after repeated sensor read failures\"}");
-
+static void clear_i2c_bus() {
   Wire.end();
   pinMode(I2C_SDA, INPUT_PULLUP);
   pinMode(I2C_SCL, OUTPUT);
@@ -250,7 +246,16 @@ static void attempt_i2c_bus_recovery() {
   delayMicroseconds(5);
   digitalWrite(I2C_SDA, HIGH); // manual STOP: release SDA while SCL is high
   delay(10);
+}
 
+static void attempt_i2c_bus_recovery() {
+  unsigned long now = millis();
+  if (now - last_i2c_recovery_attempt_ms < I2C_RECOVERY_COOLDOWN_MS) return;
+  last_i2c_recovery_attempt_ms = now;
+
+  log_line_locked("{\"warn\":\"Attempting I2C bus recovery after repeated sensor read failures\"}");
+
+  clear_i2c_bus();
   Wire.begin(I2C_SDA, I2C_SCL);
 
   // Re-run the same init sequence setup_sensors() uses - a device that was merely desynced (not
@@ -259,6 +264,49 @@ static void attempt_i2c_bus_recovery() {
   is_sht40_available = init_sht40();
 
   i2c_consecutive_failures = 0;
+}
+
+// --- I2C diagnostics snapshot (reported by {"get":"i2c"}, see get_i2c_diag_json()) ---
+// Taken at boot, because the boot-time "not found" warnings are lost before the proxy has opened
+// the port. sda_high/scl_high are read as plain INPUT before Wire.begin(): a line that reads low
+// there is held low by something (short, stuck device); without external pull-ups the level of a
+// floating line is undefined, so "low" is a hint, not proof.
+struct I2cDiag {
+  bool sda_high = true;
+  bool scl_high = true;
+  uint8_t found[16];
+  uint8_t found_count = 0;
+  bool boot_ina = false;
+  bool boot_sht = false;
+  uint16_t retries = 0;
+};
+static I2cDiag i2c_diag;
+
+// Missing I2C sensors are retried at most this often (after a bus clear if SDA is held low).
+const unsigned long I2C_MISSING_RETRY_MS = 10000;
+static unsigned long last_i2c_missing_retry_ms = 0;
+
+static void scan_i2c_bus() {
+  i2c_diag.found_count = 0;
+  for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0 && i2c_diag.found_count < sizeof(i2c_diag.found)) {
+      i2c_diag.found[i2c_diag.found_count++] = addr;
+    }
+  }
+}
+
+void get_i2c_diag_json(JsonDocument& doc) {
+  JsonObject o = doc["i2c"].to<JsonObject>();
+  o["sda"] = (int)i2c_diag.sda_high;
+  o["scl"] = (int)i2c_diag.scl_high;
+  JsonArray found = o["found"].to<JsonArray>();
+  for (uint8_t i = 0; i < i2c_diag.found_count; i++) found.add(i2c_diag.found[i]);
+  o["boot_ina"] = (int)i2c_diag.boot_ina;
+  o["boot_sht"] = (int)i2c_diag.boot_sht;
+  o["ina"] = (int)is_ina219_available;
+  o["sht"] = (int)is_sht40_available;
+  o["retries"] = i2c_diag.retries;
 }
 
 void setup_sensors() {
@@ -271,10 +319,22 @@ void setup_sensors() {
   sensor_cache.sht_dew_point = NAN;
   sensor_cache.ds18b20_temperature = NAN;
 
+  pinMode(I2C_SDA, INPUT);
+  pinMode(I2C_SCL, INPUT);
+  i2c_diag.sda_high = digitalRead(I2C_SDA) == HIGH;
+  i2c_diag.scl_high = digitalRead(I2C_SCL) == HIGH;
+  if (!i2c_diag.sda_high) {
+    clear_i2c_bus();
+    log_line_locked("{\"warn\":\"I2C SDA held low at boot, bus clear attempted\"}");
+  }
+
   Wire.begin(I2C_SDA, I2C_SCL);
+  scan_i2c_bus();
 
   is_ina219_available = init_ina219();
   is_sht40_available = init_sht40();
+  i2c_diag.boot_ina = is_ina219_available;
+  i2c_diag.boot_sht = is_sht40_available;
 
   dallas_sensors.begin();
   // With external power the conversion is waited for in update_sensor_cache() by sleeping and
@@ -299,6 +359,31 @@ void update_sensor_cache() {
   offsets = config.sensor_offsets;
   auto_dry_config = config.sht40_auto_dry;
   xSemaphoreGive(config_mutex);
+
+  // --- Retry of I2C sensors that are missing (not found at boot, or lost in a failed recovery) ---
+  // Not while a drying cycle runs: dry_sht40_sensor() may touch Wire from the serial task.
+  if ((!is_ina219_available || !is_sht40_available) && !is_sht40_drying &&
+      (current_millis - last_i2c_missing_retry_ms >= I2C_MISSING_RETRY_MS)) {
+    last_i2c_missing_retry_ms = current_millis;
+    i2c_diag.retries++;
+
+    // digitalRead() on the pin as the I2C peripheral configured it (no pinMode here, which could
+    // detach the pin from the peripheral while the other sensor is still running).
+    if (digitalRead(I2C_SDA) == LOW) {
+      clear_i2c_bus();
+      Wire.begin(I2C_SDA, I2C_SCL);
+      log_line_locked("{\"warn\":\"I2C SDA held low, bus clear attempted\"}");
+    }
+
+    if (!is_ina219_available && init_ina219(false)) {
+      is_ina219_available = true;
+      log_line_locked("{\"warn\":\"INA219 sensor found on retry\"}");
+    }
+    if (!is_sht40_available && init_sht40(false)) {
+      is_sht40_available = true;
+      log_line_locked("{\"warn\":\"SHT40 sensor found on retry\"}");
+    }
+  }
 
   // --- INA219 Update ---
   if (is_ina219_available && (current_millis - last_ina219_update >= INA219_INTERVAL_MS)) {

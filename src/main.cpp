@@ -224,6 +224,16 @@ void serial_command_task(void *pvParameters) {
             Serial.println(output_buffer);
             xSemaphoreGive(serial_mutex);
 
+          } else if (doc["get"].is<const char*>() && strcmp(doc["get"], "i2c") == 0) {
+            String output_buffer;
+            sensors_doc.clear();
+            get_i2c_diag_json(sensors_doc);
+            serializeJson(sensors_doc, output_buffer);
+
+            xSemaphoreTake(serial_mutex, portMAX_DELAY);
+            Serial.println(output_buffer);
+            xSemaphoreGive(serial_mutex);
+
           } else if (doc["get"].is<const char*>() && strcmp(doc["get"], "version") == 0) {
             String output_buffer;
             version_doc.clear();

@@ -183,10 +183,21 @@ The blip is a hard switch-on, so a configured Soft-Start ramp does not apply to 
 This is almost always an **I2C Bus Error**. Most internal sensors (SHT40 for ambient data, INA219 for power monitoring) share the same communication bus (I2C). If one sensor has a bad connection or is partially unplugged, it can "short" or block the entire bus, causing all other I2C sensors to fail as well.
 
 **Solution:**
-1.  The firmware detects repeated I2C read failures on its own and attempts an automatic bus recovery after a few seconds - most transient cases (a brief glitch, a momentarily loose plug) resolve by themselves without you having to do anything. Give it a few seconds before assuming it's stuck.
+1.  The firmware detects repeated I2C read failures on its own and attempts an automatic bus recovery after a few seconds. A sensor that was not found at boot is also retried every 10 seconds (after a bus reset if SDA is held low), and the log then shows `INA219 sensor found on retry` / `SHT40 sensor found on retry`. Most transient cases resolve by themselves; give it a few seconds before assuming it's stuck.
 2.  If it's still showing `0`/`null` after that, check the **physical plug** of the external Temperature/Humidity sensor (SHT40).
 3.  Ensure the plug is **fully clicked/seated** into the socket of the SV241 box. Even a half-millimeter gap can cause the I2C bus to hang.
 4.  As a last resort, a power cycle (disconnect and reconnect power) always clears it.
+
+**Reading the proxy log:** shortly after the proxy connects, it logs one line like
+
+`I2C diagnostics: SDA=high SCL=high, responding: 0x40, 0x44, INA219=ok, SHT40=ok, retries=0`
+
+(shown as a warning if something is wrong; needs firmware with the `{"get":"i2c"}` command). How to read it:
+- **SDA or SCL = low:** a short circuit or a device holding the bus. Power off and check the cables/sensors. (Without external pull-ups a floating line can also read low, so it is a hint, not proof.)
+- **responding: none:** nothing answers on the bus - the bus or all I2C parts are defective or disconnected.
+- **0x40 missing:** the INA219 (voltage/current/power) does not answer.
+- **0x44 missing:** the SHT40 (ambient temperature/humidity) does not answer.
+- **`(missing at boot)`:** the sensor was not there at boot but has been found by a retry since.
 
 > [!NOTE]
 > The Lens Temperature sensor (DS18B20) uses a different protocol (1-Wire), which is why it often continues to work even if the I2C bus is blocked.

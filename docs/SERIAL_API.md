@@ -27,7 +27,7 @@ The controller communicates over serial at **115200 baud**. Commands are sent as
 > All JSON commands must be sent as a single, continuous line of text without any line breaks, followed by a single newline character (`\n`) to execute the command.
 
 > [!NOTE]
-> **Unsolicited lines:** besides replies, the firmware writes a few log lines of its own at any time, so a client can read one between sending a command and getting its reply. They are `{"warn":"..."}` (a sensor read failed, the I2C bus is being recovered, a sensor wasn't found) and the `{"info":"..."}` lines `SHT40 drying cycle complete` and `SHT40 auto-drying cycle started`. Skip these and keep reading for the actual reply. Other `{"info":"..."}` lines (`rebooting`, `performing factory reset`, `starting SHT40 drying cycle`) are the replies to `reboot`, `factory_reset` and `dry_sensor` and must not be skipped. The proxy does all of this itself.
+> **Unsolicited lines:** besides replies, the firmware writes a few log lines of its own at any time, so a client can read one between sending a command and getting its reply. They are `{"warn":"..."}` (a sensor read failed, the I2C bus is being recovered, a sensor wasn't found, `I2C SDA held low at boot, bus clear attempted`, `INA219 sensor found on retry`, `SHT40 sensor found on retry`) and the `{"info":"..."}` lines `SHT40 drying cycle complete` and `SHT40 auto-drying cycle started`. Skip these and keep reading for the actual reply. Other `{"info":"..."}` lines (`rebooting`, `performing factory reset`, `starting SHT40 drying cycle`) are the replies to `reboot`, `factory_reset` and `dry_sensor` and must not be skipped. The proxy does all of this itself.
 
 ## Get Sensor Data
 
@@ -68,6 +68,8 @@ The controller communicates over serial at **115200 baud**. Commands are sent as
     *   Triggers the SHT40 internal heater to remove condensation. This is a blocking operation. Replies with `{"info":"starting SHT40 drying cycle"}`; the automatic drying cycle (see `ad`) announces itself with a different line, `{"info":"SHT40 auto-drying cycle started"}`.
 *   **Get Firmware Version:** `{"get": "version"}`
     *   **Response:** A JSON object containing the firmware version and the device's factory MAC address, used by the Proxy as a per-box serial number to keep switch names and related settings tied to this specific physical box (e.g., `{"version": "1.0.0", "mac": "AA:BB:CC:11:22:33"}`).
+*   **Get I2C Diagnostics:** `{"get": "i2c"}`
+    *   **Response:** Snapshot of the I2C bus taken at boot plus the current sensor state, e.g. `{"i2c":{"sda":1,"scl":1,"found":[64,68],"boot_ina":1,"boot_sht":1,"ina":1,"sht":1,"retries":3}}`. `sda`/`scl`: line level read before the bus was started (1 = high, 0 = low). `found`: decimal I2C addresses that answered a scan at boot (0x40 = 64 = INA219, 0x44 = 68 = SHT40). `boot_ina`/`boot_sht`: sensor initialized at boot. `ina`/`sht`: sensor currently available. `retries`: number of retry attempts for missing sensors since boot. The Proxy logs this at startup. Older firmware answers with an `unknown command` error.
 
 ## Get/Set Full Configuration
 
