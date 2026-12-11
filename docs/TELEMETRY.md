@@ -37,7 +37,7 @@ The telemetry system exposes a REST API that allows you to fetch historical data
 
 **Features:**
 *   **Universal Access:** Fetch data from Excel, PowerBI, Python scripts, Home Assistant, or Grafana.
-*   **Network Configuration:** By default, the proxy listens on `127.0.0.1` (localhost). To access the API from other devices (e.g., a phone or laptop), you must change the `ListenAddress` in the proxy settings to `0.0.0.0` (see [Important Security Notice](./ASCOM_PROXY.md#important-security-notice) in the proxy overview).
+*   **Network Configuration:** By default on Windows, the proxy listens on `127.0.0.1` (localhost). To access the API from other devices (e.g., a phone or laptop), you must change the **Listen Address** (`listenAddress` in the config file) in the proxy settings to `0.0.0.0` and restart the proxy (see [Important Security Notice](./ASCOM_PROXY.md#important-security-notice) in the proxy overview).
 
 **Example Scenarios:**
 *   **PowerBI / Excel:** Import live data using PowerQuery: `http://192.168.1.100:32241/api/v1/telemetry/download?date=2023-10-27`

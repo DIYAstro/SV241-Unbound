@@ -60,7 +60,7 @@ The project also includes the standalone SV241 Alpaca Proxy, written in Go. This
 > All traffic between the astronomy software (client) and the SV241 Alpaca Proxy is transmitted **unencrypted** over the network (HTTP).
 >
 > *   This means that **anyone on the same network** can potentially access the driver and control your device.
-> *   By default, the proxy now listens only on `127.0.0.1` (localhost) for enhanced security. If you configure it to be accessible over the network, it is strongly recommended to restrict access to the proxy port (default `32241`) using **firewall rules**.
+> *   By default on Windows, the proxy now listens only on `127.0.0.1` (localhost) for enhanced security. On Linux the default is `0.0.0.0`. If you configure it to be accessible over the network, it is strongly recommended to restrict access to the proxy port (default `32241`) using **firewall rules**.
 > *   Do not use this driver on unsecured networks (e.g., public Wi-Fi).
 
 ### Manually Creating a Firewall Rule

@@ -154,7 +154,7 @@ firmware settings) for a box.
 ### Proxy Tab
 Configure the proxy application itself:
 *   **Connection:** Serial port settings, auto-detection toggle.
-*   **Network:** Listen address, port, and log level.
+*   **Network:** Listen address, port, and log level. Changes to the listen address and port take effect after a restart.
 *   **Discovery Service:** Enable or disable the Alpaca discovery responder. Recommended to keep enabled: the proxy shares the discovery port with other Alpaca servers on the same machine, so it only needs to be disabled if another program holds the port exclusively.
 *   **Discovery Port:** The UDP port for Alpaca discovery (default 32227). Change it only if another program needs the port or you run separate discovery networks - clients must use the same port. Greyed out while the Discovery Service is disabled; takes effect after a restart.
 *   **ASCOM Features:**
