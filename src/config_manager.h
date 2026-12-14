@@ -5,7 +5,7 @@
 #include "ArduinoJson.h"
 #include "power_control.h" // for POWER_OUTPUT_COUNT (SwitchTimingConfig array sizing below)
 
-#define FIRMWARE_VERSION "0.9.93"
+#define FIRMWARE_VERSION "0.9.93-daily.29dd8c9"
 
 // Maximum number of supported dew heaters
 // Maximum number of supported dew heaters
