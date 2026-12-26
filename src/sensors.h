@@ -12,7 +12,8 @@ struct SensorValues {
   float sht_temperature;
   float sht_humidity;
   float sht_dew_point;
-  float ds18b20_temperature;
+  float lens_temperature[2]; // per dew heater (MAX_DEW_HEATERS), with the offset applied
+  bool lens_legacy;          // no probe assigned to a heater at the last measurement (legacy mode)
 
   // Memory statistics
   uint32_t heap_free;
@@ -47,6 +48,24 @@ void get_sensor_values_json(JsonDocument& doc);
 // Fills `doc` with the I2C diagnostics snapshot taken at boot plus the current sensor state
 // (reply to {"get":"i2c"}).
 void get_i2c_diag_json(JsonDocument& doc);
+
+// Maximum number of DS18B20 probes remembered from a bus scan.
+#define MAX_FOUND_PROBES 4
+
+// Re-enumerates the 1-Wire bus (at startup, on "rescan_probes" and every LENS_PROBE_RESCAN_MS
+// while a needed probe is missing). The lens filters are reset only if the list of found ROMs
+// changed. `at_boot` suppresses the "found on rescan" line.
+void scan_lens_probes(bool at_boot = false);
+// scan_lens_probes() followed by one measurement cycle (used by the "rescan_probes" command).
+void rescan_lens_probes();
+// {"probes":[{"id":"28FF...","t":12.4,"h":0},...],"legacy":true,"parasite":false} from the cached
+// list, no bus access. "t" is the raw reading (null if unreadable), "h" the assigned heater or -1,
+// "legacy" whether no probe is assigned to a heater, "parasite" the bus power mode from the last scan.
+void get_lens_probes_json(JsonDocument& doc);
+
+// Prints one {"warn":...} line under serial_mutex without corrupting a command reply; dropped if
+// the port stays busy (see the definition in sensors.cpp).
+void log_line_locked(const char* line);
 
 // Triggers the SHT40 internal heater to dry the sensor. `automatic` is true for the auto-dry
 // feature and false for the dry_sensor command: the command's reply is the "starting" line this

@@ -10,12 +10,14 @@ this functionality over friendlier interfaces (web UI, REST API).
 ## Table of Contents
 
 - [Get Sensor Data](#get-sensor-data)
+- [Lens Probes (DS18B20)](#lens-probes-ds18b20)
 - [Get Power Status](#get-power-status)
 - [Set Power State](#set-power-state)
 - [System Commands](#system-commands)
 - [Get/Set Full Configuration](#getset-full-configuration)
   - [Configuration Object Structure](#configuration-object-structure)
   - [`so` (Sensor Offsets)](#so-sensor-offsets)
+  - [`lp` (Lens Probes)](#lp-lens-probes)
   - [`ps` (Power Startup States)](#ps-power-startup-states)
   - [`ad` (Auto Dry)](#ad-auto-dry)
   - [`dh` (Dew Heaters)](#dh-dew-heaters)
@@ -35,7 +37,7 @@ The controller communicates over serial at **115200 baud**. Commands are sent as
 *   **Response:** A JSON object with the latest sensor readings.
     *   `v`: Input Voltage (V), `i`: Input Current (mA), `p`: Input Power (W)
     *   `t_amb`: Ambient Temp (°C), `h_amb`: Ambient Humidity (%), `d`: Dew Point (°C)
-    *   `t_lens`: Lens Temp (°C), `pwm1`/`pwm2`: Heater Power (%)
+    *   `t_lens`: Lens Temp (°C), `t_lens2`: second Lens Temp (°C), `pwm1`/`pwm2`: Heater Power (%). In legacy mode (no probe assigned to a heater, see `lp` below) `t_lens` is the first probe found (with the offset `dt`) and `t_lens2` is always `null`. Once a probe is assigned, `t_lens` is the probe of dew heater 1 and `t_lens2` the probe of dew heater 2, each `null` without an assigned, readable probe.
     *   `hf`, `hmf`, `hma`, `hs`: Heap memory statistics (Bytes)
     *   `c0`, `c1`: How busy CPU core 0 / core 1 were over the last 10-second window, in 0.1 % units (`88` = 8.8 %). Only present after the first window has been sampled.
     *   `sk`: Smallest stack headroom ever seen across the firmware's tasks (Bytes). Only present after the first window.
@@ -44,6 +46,16 @@ The controller communicates over serial at **115200 baud**. Commands are sent as
 
 > [!TIP]
 > The proxy logs every sensors response at `DEBUG` log level and serves the raw values at `GET /api/v1/status`, so these diagnostics can be checked there without opening the serial port yourself.
+
+## Lens Probes (DS18B20)
+
+Up to two DS18B20 probes share the 1-Wire bus (GPIO 23). Every probe is identified by its unique ROM id and can be assigned to one dew heater via `lp` (see below); each heater has at most one probe.
+
+*   **List probes:** `{"get": "probes"}`
+    *   **Response:** `{"probes":[{"id":"28FF3A0B12345678","t":12.4,"h":0}],"legacy":false,"parasite":false}` - every probe found on the bus (no bus access, so it answers immediately). `id` is the 16-digit ROM id, `t` the last raw reading in °C (no offset; `null` if it could not be read), `h` the assigned heater (`0` = heater 1, `1` = heater 2, `-1` = not assigned). Warming one probe and watching which `t` rises tells which is which. `legacy` is `true` while no probe is assigned to a heater. `parasite` is the bus power mode found by the last scan (`true` = at least one probe is parasite-powered); once set it stays `true` until the next reboot.
+*   **Rescan the bus:** `{"command": "rescan_probes"}`
+    *   Searches the bus again (e.g. after plugging in a second probe), runs one measurement and replies like `get: probes`. May take about a second.
+*   **Automatic rescan:** while no probe is found, or the probe a heater would use is missing or does not answer, the firmware searches the bus again every 30 s. A probe found this way is announced with `{"warn":"DS18B20 probe found on rescan"}`; `{"warn":"DS18B20 sensor not found"}` is printed only on the first failed search, not every 30 s.
 
 ## Get Power Status
 
@@ -92,6 +104,7 @@ For numerical parameters without explicit ranges, typical values are expected. R
 | `cla` | **C**urrent **L**imit **A**mps: the threshold for `cle`. The ramp starts 1 A below this value and reaches 0% heater output exactly at it - a hard on/off at the threshold would cause the output to oscillate. Does not affect DC/USB outputs. | `float` |
 | `ad` | **A**uto **D**ry: Configures the automatic sensor drying feature. | `object` |
 | `dh` | **D**ew **H**eaters: Configures the two dew heaters. | `array` |
+| `lp` | **L**ens **P**robes: assigns DS18B20 probes (by ROM id) to dew heaters. | `array` |
 
 ---
 
@@ -100,7 +113,7 @@ For numerical parameters without explicit ranges, typical values are expected. R
 |:---|:--------------------------------|:-----------|
 | `st` | SHT40 Temperature offset (°C) | `float` |
 | `sh` | SHT40 Humidity offset (%) | `float` |
-| `dt` | DS18B20 Temperature offset (°C) | `float` |
+| `dt` | DS18B20 Temperature offset (°C). Applied in legacy mode (no probe assigned to a heater); once a probe is assigned, the probe's own offset in `lp` applies instead. | `float` |
 | `iv` | INA219 Voltage offset (V) | `float` |
 | `ic` | INA219 Current offset (mA) | `float` |
 
@@ -110,6 +123,20 @@ for all three sensors) - there was no legitimate reason to run them off these de
 getting either wrong silently delays every reading, including the dew heater PID loops and the
 current-limit heater throttling. Both keys are silently ignored if still present in an older
 saved config or backup.
+
+### `lp` (Lens Probes)
+`lp` is an array of up to two objects, e.g. `"lp":[{"id":"28FF3A0B12345678","o":0.0,"h":0}]`. When present in an `sc` it **replaces the whole table** (an empty array clears all assignments); an `sc` without `lp` (e.g. a backup from firmware without lens probe assignment) leaves the table unchanged. Only non-empty entries are returned by `get: config`.
+
+| Sub-Key | Description | Value Type |
+|:---|:------------------------------------------------|:---------|
+| `id` | ROM id as 16 hex digits (the last byte is the CRC and is checked) | `string` |
+| `o` | Calibration offset (°C), added to this probe's reading once it is assigned to a heater | `float` |
+| `h` | Assigned dew heater: `0` = heater 1, `1` = heater 2, `-1` = none | `int` |
+
+The table is validated as a whole: no duplicate ids, `h` in -1/0/1, no heater assigned to two probes, valid CRC, offset within ±50. If it is invalid the **entire** `sc` is rejected, nothing is applied or saved, and the reply is the single line `{"error":"lens probe assignment invalid: <reason>"}` instead of the config. A saved table that turns out to be invalid at boot is discarded (empty table, legacy mode) with a `{"warn":...}` line.
+
+*   **Legacy mode** - no entry with `h` 0 or 1 (always so after an update, an empty table, or probes listed with `h` = -1 only): both heaters in PID (`m` = 1) and Minimum Temperature (`m` = 4) mode use the first probe found on the bus plus `so`.`dt`, exactly like firmware without lens probe assignment. `t_lens2` is `null`.
+*   **Assigned** - at least one entry with `h` 0 or 1: each heater in PID / Minimum Temperature mode regulates on its own probe plus that probe's offset. A heater without an assigned or readable probe stays **off** (e.g. only heater 1 assigned: heater 2 in PID mode stays off). There is no automatic assignment.
 
 ### `ps` (Power Startup States)
 | Sub-Key | Description | Value Type |

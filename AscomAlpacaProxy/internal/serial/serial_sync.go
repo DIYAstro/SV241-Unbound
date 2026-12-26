@@ -8,6 +8,36 @@ import (
 	"time"
 )
 
+// fwLensProbe is one entry of the firmware's "lp" lens probe table.
+type fwLensProbe struct {
+	ID string `json:"id"`
+	H  *int   `json:"h"` // assigned heater: -1 none, 0 heater 1, 1 heater 2
+}
+
+// usesLensTemp reports whether a dew heater mode regulates on the lens temperature.
+func usesLensTemp(mode int) bool {
+	return mode == 1 || mode == 4 // PID, Minimum Temperature
+}
+
+// lensTempSwitches decides which lens temperature sensors are exposed as ASCOM switches (lens1 =
+// "Lens Temperature", lens2 = "Lens Temperature 2", in this order). As long as no probe is assigned
+// to heater 2 - always so with firmware that has no "lp" table - this is the rule of the single
+// lens sensor (shown if either heater needs it), so the switch IDs stay as they were. "Lens
+// Temperature 2" only appears once heater 2 has its own probe; the first sensor is then the one
+// of heater 1 alone.
+func lensTempSwitches(h1Mode, h2Mode int, lp []fwLensProbe, alwaysShow bool) (lens1, lens2 bool) {
+	h2HasProbe := false
+	for _, p := range lp {
+		if p.H != nil && *p.H == 1 {
+			h2HasProbe = true
+			break
+		}
+	}
+	lens1 = usesLensTemp(h1Mode) || (usesLensTemp(h2Mode) && !h2HasProbe) || alwaysShow
+	lens2 = h2HasProbe && (usesLensTemp(h2Mode) || alwaysShow)
+	return lens1, lens2
+}
+
 // SyncFirmwareConfig fetches the firmware configuration and updates the proxy's internal switch list
 // to hide any heaters that are set to "Disabled" mode (Mode 5).
 func SyncFirmwareConfig() {
@@ -27,6 +57,7 @@ func SyncFirmwareConfig() {
 			M int `json:"m"` // Mode
 		} `json:"dh"`
 		PS config.PowerStartupStates `json:"ps"` // Power Startup States
+		LP []fwLensProbe             `json:"lp"` // Lens probe assignments (absent on older firmware)
 	}
 
 	if err := json.Unmarshal([]byte(response), &fwConfig); err != nil {
@@ -64,11 +95,16 @@ func SyncFirmwareConfig() {
 		h2Mode = fwConfig.DH[1].M
 	}
 
-	// Lens Temperature (ID dynamic)
-	// Show if at least one heater needs it (Mode 1 or 4) OR if forced by config
-	if h1Mode == 1 || h1Mode == 4 || h2Mode == 1 || h2Mode == 4 || config.Get().AlwaysShowLensTemp {
+	// Lens Temperature sensors (IDs dynamic) - see lensTempSwitches.
+	showLens1, showLens2 := lensTempSwitches(h1Mode, h2Mode, fwConfig.LP, config.Get().AlwaysShowLensTemp)
+	if showLens1 {
 		newIDMap[currentID] = config.SensorLensTempKey
 		newShortKeyByID[currentID] = config.SensorLensTempKey
+		currentID++
+	}
+	if showLens2 {
+		newIDMap[currentID] = config.SensorLensTemp2Key
+		newShortKeyByID[currentID] = config.SensorLensTemp2Key
 		currentID++
 	}
 

@@ -43,6 +43,18 @@ const chartData = computed(() => {
         return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     });
 
+    // Lens Temp 2 (probe of dew heater 2) is null for old rows and in legacy mode (no probe
+    // assigned) - Chart.js draws a gap there. Without a single value in the shown range the line
+    // gets no legend entry at all, otherwise it would sit there empty for every single-probe user.
+    const lens2 = telemetryHistory.value.map(d => d.t_lens2 ?? null);
+    const lens2Datasets = lens2.some(v => v != null) ? [{
+        label: 'Lens Temp 2 (°C)',
+        borderColor: '#ff9f40', // Orange
+        backgroundColor: '#ff9f40',
+        data: lens2,
+        yAxisID: 'y'
+    }] : [];
+
     return {
         labels,
         datasets: [
@@ -60,6 +72,7 @@ const chartData = computed(() => {
                 data: telemetryHistory.value.map(d => d.t_lens),
                 yAxisID: 'y'
             },
+            ...lens2Datasets,
             {
                 label: 'Dew Point (°C)',
                 borderColor: '#36a2eb', // Blue

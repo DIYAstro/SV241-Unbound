@@ -168,6 +168,12 @@ func logTelemetry() {
 		SensorDryingActive: sensorDryingActive,
 	}
 
+	// "t_lens2" (probe of dew heater 2) is null in legacy mode (no probe assigned) and while that
+	// probe has no reading, and missing with older firmware - stored as NULL then, not as 0.
+	if v, ok := data["t_lens2"].(float64); ok {
+		record.TempLens2 = &v
+	}
+
 	// Opt-in (see config.LogWeatherToTelemetry's doc comment) - stamps the currently cached
 	// Open-Meteo reading onto this row alongside the SV241's own sensors, so they can be compared
 	// over days in the Data Explorer/CSV export. Local copies rather than taking the address of

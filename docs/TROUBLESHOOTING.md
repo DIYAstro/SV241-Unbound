@@ -18,6 +18,7 @@
   - [DC3 Briefly Switches On When the Box Powers Up](#dc3-briefly-switches-on-when-the-box-powers-up)
 - [Sensor Issues](#sensor-issues)
   - [Sensors showing 0 or "null" (No Values)](#sensors-showing-0-or-null-no-values)
+  - [Lens probe missing](#lens-probe-missing)
 - [Firmware Issues](#firmware-issues)
   - [Web Flasher not working](#web-flasher-not-working)
   - ["Pro Level" (Recommended): Flashing & Debugging with VS Code](#pro-level-recommended-flashing--debugging-with-vs-code)
@@ -204,6 +205,14 @@ This is almost always an **I2C Bus Error**. Most internal sensors (SHT40 for amb
 
 > [!WARNING]
 > **Don't unplug/replug any sensor connector while the box is powered on**, regardless of which one. Depending on the connector, a live disconnect or reconnect can momentarily bridge power against a data or ground line as the pins mate/separate - at best this looks like the I2C error above, at worst it briefly browns out the whole board and resets the ESP32 (you'll see the device drop off and reconnect in the proxy's log). Neither is likely to cause lasting damage, but there's no good reason to risk it - power down first if you need to re-seat a sensor cable.
+
+### Lens probe missing
+
+If **Lens Temp** shows `--` or a heater in PID / Minimum Temperature mode warns that its lens probe is missing:
+
+- The firmware searches the 1-Wire bus again **every 30 seconds** while no probe is found or the probe a heater uses does not answer. A probe that was loose at boot, or is plugged back in, comes back on its own within 30 s - no reboot needed. **Sensors Tab > Lens Probes > Rescan** searches right away.
+- Check the probe cable at the **TEMP** port. The Sensors tab lists every probe found with its live temperature.
+- If probes are assigned to heaters, each heater needs its own probe: a heater without an assigned probe stays off. See [Lens Probes](WEB_INTERFACE.md#lens-probes-ds18b20).
 
 ---
 
