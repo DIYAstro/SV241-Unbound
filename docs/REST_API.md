@@ -19,7 +19,8 @@ These actions provide a "Master Switch" to control all power outputs simultaneou
 
 The `ObservingConditions` device provides an action to read the lens/objective temperature separately from the ambient temperature.
 
-*   `getlenstemperature`: Returns the current lens/objective temperature from the DS18B20 sensor (in °C).
+*   `getlenstemperature`: Returns the current lens/objective temperature from the DS18B20 sensor (in °C) - the first probe found, or the probe assigned to dew heater 1 once probes are assigned (see [Lens Probes](WEB_INTERFACE.md#lens-probes-ds18b20)).
+*   `getlenstemperature2`: The same for the probe assigned to dew heater 2. Returns an error while no probe is assigned to dew heater 2.
 
 
 ### Using Actions via API (e.g., with `curl`)
@@ -67,14 +68,17 @@ by configuration:
 
 | Slot (after ID 2) | Name | Unit | Present when... |
 |----|------|------|-------------|
-| next free ID | Lens Temperature | °C | Any heater is in PID or Minimum Temperature mode, or "Persistent Lens Temp" is enabled in the Proxy Tab |
+| next free ID | Lens Temperature | °C | Any heater is in PID or Minimum Temperature mode, or "Persistent Lens Temp" is enabled in the Proxy Tab. Once a lens probe is assigned to heater 2 (see [Lens Probes](WEB_INTERFACE.md#lens-probes-ds18b20)): only when heater 1 is in one of these modes (or "Persistent Lens Temp") |
+| next free ID | Lens Temperature 2 | °C | Only with a lens probe assigned to heater 2, and heater 2 is in PID or Minimum Temperature mode or "Persistent Lens Temp" is enabled |
 | next free ID | Heater 1 Output | % | Heater 1's mode isn't Disabled |
 | next free ID | Heater 2 Output | % | Heater 2's mode isn't Disabled |
 
 So power switches (`dc1` onward) can start anywhere from **ID 3** (both heaters Disabled,
-Lens Temp not forced on) to **ID 6** (Lens Temp shown and both heaters enabled). A fresh
+Lens Temp not forced on) to **ID 6** (Lens Temp shown and both heaters enabled), or **ID 7**
+when both Lens Temperature sensors are shown. A fresh
 install with both heaters left in the default Manual mode puts DC1 at **ID 5** (Lens Temp
-hidden, both Heater Output sensors present).
+hidden, both Heater Output sensors present). Without a probe assigned to heater 2 the IDs are
+the same as with a single lens sensor.
 
 > [!TIP]
 > Don't hardcode a switch's ID in a script - it depends on your current configuration.

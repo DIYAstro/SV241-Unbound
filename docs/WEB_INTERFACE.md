@@ -32,7 +32,8 @@ The top panel displays real-time sensor readings from the SV241 device:
 | **Amb Temp** | Ambient temperature from SHT40 sensor (°C) |
 | **Humidity** | Relative humidity (%) |
 | **Dew Point** | Calculated dew point temperature (°C) |
-| **Lens Temp** | Objective/lens temperature from DS18B20 sensor (°C) |
+| **Lens Temp** | Objective/lens temperature from DS18B20 sensor (°C) - the first probe found, or the probe assigned to dew heater 1 (see [Lens Probes](#lens-probes-ds18b20)) |
+| **Lens Temp 2** | Probe assigned to dew heater 2 (°C) - only shown while it delivers a value |
 | **PWM 1/2** | Current dew heater power levels (%) |
 
 > [!TIP]
@@ -65,7 +66,7 @@ Configure the two PWM dew heater outputs:
 *   **Enable on Startup:** Automatically enable the heater when the device boots.
 *   **Mode:** Select the control strategy:
     - *Manual:* Fixed power percentage.
-    - *PID (Lens Sensor):* Automatic control using the DS18B20 lens temperature sensor.
+    - *PID (Lens Sensor):* Automatic control using the DS18B20 lens temperature sensor (see [Lens Probes](#lens-probes-ds18b20) for which probe a heater uses).
     - *Ambient Tracking:* Power scales based on proximity to dew point.
     - *PID-Sync (Follower):* Follows another heater's output (useful for dual-heater setups).
     - *Minimum Temperature:* Maintains a minimum lens temperature.
@@ -83,11 +84,27 @@ Live Telemetry panel; a Windows notification fires once when it engages and once
 value ("Current Limit Active") for reviewing after the fact whether a heater was being throttled
 at a given time.
 
+#### Lens Probes (DS18B20)
+
+Probes are listed under **Sensors Tab > Lens Probes (DS18B20)**, each with its ROM id and live temperature.
+
+*   **Without an assignment nothing changes:** as long as no probe is assigned to a heater (always so right after an update), both heaters in PID or Minimum Temperature mode use the first probe found plus the *Lens Temp Offset*, exactly as before. The Sensors tab says so above the table, and the offset field is shown there.
+*   **With an assignment each heater uses its own probe:** as soon as one probe is assigned to a heater, every heater in PID or Minimum Temperature mode regulates on **its own** probe plus that probe's offset, and a heater without its own probe **stays off**. Example: only heater 1 assigned - heater 2 in PID mode stays off; the UI warns about it. The Lens Temp Offset no longer applies then and is hidden; it is suggested as the starting value for a probe's offset when that probe is assigned for the first time. Probe offsets can be entered beforehand, but only take effect once the probe is assigned.
+*   **Which probe is which (hand test):** warm one probe between your fingers - its live temperature in the table rises. Pick the heater of that lens in the *Heater* dropdown and click *Save Lens Probes*. A heater that is already used by another probe is disabled in the dropdown, so every heater has at most one probe and every probe at most one heater.
+*   **Missing probes:** an assigned probe that is not found is listed as *not found* (with a Remove button), its heater stays off in PID/Min-Temp mode and the UI warns, while the other heater keeps regulating. A missing probe is searched for again every 30 s, so a probe plugged back in (or plugged in after boot) is found without a reboot; *Rescan* searches right away.
+*   **Bus power:** below the table the bus power mode is shown (*external* or *parasite*). Once a parasite-powered probe was seen it stays on *parasite* until the next reboot.
+*   **Two probes on one port (not tested yet):** all probes share the 1-Wire bus on the **TEMP** (Lens) port (GPIO 23), so a second probe would be connected there with a Y-adapter/splitter. This has **not been tested** on the SV241 yet - the pin assignment of the port, a suitable splitter, the supply of the probes and whether the box's pull-up resistor is enough for two probes plus cable are still open. Read errors make a probe count as missing.
+*   **Counterfeit sensors:** DS18B20 clones that share the same ROM id show up on the bus as a single probe - this cannot be fixed in software.
+*   **Backups:** a backup without a lens probe table (e.g. from 0.9.93) leaves an existing assignment as it is when restored.
+
+> [!NOTE]
+> **ASCOM switch IDs:** *Lens Temperature 2* only appears in ASCOM once a probe is assigned to heater 2 (and heater 2 is in PID / Minimum Temperature mode, or "Persistent Lens Temp" is on). If *Lens Temperature* is shown as well, the switch IDs after it shift by one, so N.I.N.A. and other clients may need to reload the switch list. If *Lens Temperature* disappears at the same time (heater 1 not in PID / Minimum Temperature mode, "Persistent Lens Temp" off), *Lens Temperature 2* takes over its ID: only the name changes, the IDs don't shift.
+
 #### How PID Mode Works
 
 In **PID Mode**, the controller automatically adjusts heater power to maintain the lens temperature at a safe level above the dew point:
 
-*   **Lens Temp:** The current temperature of the lens, measured by an external sensor.
+*   **Lens Temp:** The current temperature of the lens, measured by an external sensor (see [Lens Probes](#lens-probes-ds18b20)).
 *   **Target Temp / Minimum Temp:** The desired temperature offset above the ambient dew point (Recommended: 2.0°C - 5.0°C).
 
 The controller calculates the dew point from ambient temperature and humidity, adds the target offset, and adjusts heater power to maintain that temperature.
@@ -110,6 +127,7 @@ PID mode automatically regulates the heater to keep your optics dry. If you noti
 ### Sensors Tab
 Fine-tune sensor readings:
 *   **Offsets:** Calibrate temperature, humidity, voltage, and current readings.
+*   **Lens Probes (DS18B20):** Assign lens probes to dew heaters, see [Lens Probes](#lens-probes-ds18b20).
 *   **SHT40 Auto-Drying:** Enable automatic sensor heater activation at high humidity levels.
 
 Sample averaging and polling interval used to be configurable here too, but are now fixed in

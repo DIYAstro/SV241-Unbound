@@ -37,6 +37,8 @@ const unsigned long INA219_INTERVAL_MS = 1000;
 const int SENSOR_MEDIAN_WINDOW = 5;
 static_assert(SENSOR_MEDIAN_WINDOW <= MAX_SENSOR_AVG_COUNT, "SENSOR_MEDIAN_WINDOW must fit MedianFilterBuf's fixed-size buffer");
 
+static_assert(sizeof(SensorValues::lens_temperature) / sizeof(float) == MAX_DEW_HEATERS, "SensorValues::lens_temperature needs one slot per dew heater");
+
 // --- The global sensor value cache ---
 SensorValues sensor_cache;
 // --- Mutex definition ---
@@ -58,7 +60,7 @@ const unsigned long SHT40_DRYING_COOLDOWN_MS = 45000;
 // best-effort warnings, and corrupting a response is worse than losing one. All of them are
 // {"warn":...} lines, which the proxy skips instead of mistaking for a command's reply (see
 // isUnsolicitedLine() in the proxy's serial.go).
-static void log_line_locked(const char* line) {
+void log_line_locked(const char* line) {
   if (serial_mutex != NULL && xSemaphoreTake(serial_mutex, (TickType_t)50) == pdTRUE) {
     Serial.println(line);
     xSemaphoreGive(serial_mutex);
@@ -70,6 +72,39 @@ Adafruit_INA219 ina219(INA219_ADDR);
 Adafruit_SHT4x sht40 = Adafruit_SHT4x();
 OneWire oneWire(ONE_WIRE_BUS);
 DallasTemperature dallas_sensors(&oneWire);
+
+// Protects every access to oneWire/dallas_sensors, the per-heater lens filters and the probe
+// scan/measure sequence (rescan runs in the serial task, measurement in the sensor task).
+// Lock order: config_mutex is never held while taking onewire_mutex; found_probes_mutex and
+// sensor_cache_mutex are leaf locks that may be taken inside it.
+static SemaphoreHandle_t onewire_mutex = NULL;
+// Protects the found-probe list (and bus_parasite) so "get:probes" can answer from the cache
+// without waiting for a running (up to ~800 ms) conversion.
+static SemaphoreHandle_t found_probes_mutex = NULL;
+
+struct FoundProbe {
+  uint8_t rom[8];
+  float raw_temp; // last raw reading (no offset, no filter), NAN if none/disconnected
+};
+static FoundProbe found_probes[MAX_FOUND_PROBES];
+static int found_probe_count = 0;
+// Bus power mode from the last scan. DallasTemperature only ever sets its parasite flag in
+// begin(), it never clears it - so once a parasite-powered probe was seen this stays true until
+// the next reboot, which is the safe direction for the conversion wait.
+static bool bus_parasite = false;
+
+// A needed probe is missing: none found, or the probe a heater would use (legacy: the first one
+// found; otherwise each assigned one) is not in the list or did not answer in the last cycle.
+// Set by measure_lens_probes(), read by update_sensor_cache() to schedule a rescan.
+static volatile bool lens_probe_missing = true;
+// The bus is searched again at most this often while lens_probe_missing is set (same pattern as
+// I2C_MISSING_RETRY_MS below). Without any probe a scan costs ~150 ms (begin() retries three times
+// with delay(50), which yields the CPU).
+const unsigned long LENS_PROBE_RESCAN_MS = 30000;
+static unsigned long last_lens_probe_rescan_ms = 0;
+// "DS18B20 sensor not found" is printed on the first failed scan only, not every 30 s. Only
+// touched while holding onewire_mutex.
+static bool lens_probe_not_found_logged = false;
 
 // --- Last update timestamps ---
 static unsigned long last_ina219_update = 0;
@@ -118,6 +153,8 @@ struct MedianFilterBuf {
   int index = 0;
   int count = 0;
 
+  void reset() { index = 0; count = 0; }
+
   // Feeds one new raw reading in and returns the resulting median. avg_count is the (now fixed)
   // averaging window, SENSOR_MEDIAN_WINDOW - never changes live, so unlike before there's no
   // longer a need to handle it shrinking mid-flight.
@@ -135,7 +172,10 @@ static MedianFilterBuf ina219_voltage_filter;
 static MedianFilterBuf ina219_current_filter;
 static MedianFilterBuf sht40_temp_filter;
 static MedianFilterBuf sht40_humidity_filter;
-static MedianFilterBuf ds18b20_temp_filter;
+// One filter per dew heater (the probe that heater uses), plus the ROM each filter was last fed
+// from - a changed probe resets it. Only touched while holding onewire_mutex.
+static MedianFilterBuf lens_filter[MAX_DEW_HEATERS];
+static uint8_t lens_filter_rom[MAX_DEW_HEATERS][8];
 
 // Initializes the INA219 (calibration for the 0.005 Ohm shunt + 128-sample averaging - see the
 // detailed rationale below) and returns whether it responded. Extracted out of setup_sensors()
@@ -317,7 +357,8 @@ void setup_sensors() {
   sensor_cache.sht_temperature = NAN;
   sensor_cache.sht_humidity = NAN;
   sensor_cache.sht_dew_point = NAN;
-  sensor_cache.ds18b20_temperature = NAN;
+  for (int h = 0; h < MAX_DEW_HEATERS; h++) sensor_cache.lens_temperature[h] = NAN;
+  sensor_cache.lens_legacy = true;
 
   pinMode(I2C_SDA, INPUT);
   pinMode(I2C_SCL, INPUT);
@@ -336,17 +377,226 @@ void setup_sensors() {
   i2c_diag.boot_ina = is_ina219_available;
   i2c_diag.boot_sht = is_sht40_available;
 
+  if (onewire_mutex == NULL) onewire_mutex = xSemaphoreCreateMutex();
+  if (found_probes_mutex == NULL) found_probes_mutex = xSemaphoreCreateMutex();
+  scan_lens_probes(true);
+  last_lens_probe_rescan_ms = millis();
+}
+
+// Enumerates the 1-Wire bus: finds every DS18B20 and keeps those with a valid ROM CRC. The
+// per-heater filters are reset only if the list of found ROMs changed.
+void scan_lens_probes(bool at_boot) {
+  FoundProbe scanned[MAX_FOUND_PROBES];
+  memset(scanned, 0, sizeof(scanned));
+  int count = 0;
+  int invalid = 0;
+
+  xSemaphoreTake(onewire_mutex, portMAX_DELAY);
   dallas_sensors.begin();
-  // With external power the conversion is waited for in update_sensor_cache() by sleeping and
+  int devices = dallas_sensors.getDeviceCount();
+  for (int i = 0; i < devices && count < MAX_FOUND_PROBES; i++) {
+    uint8_t addr[8];
+    if (!dallas_sensors.getAddress(addr, i)) continue;
+    if (OneWire::crc8(addr, 7) != addr[7]) {
+      invalid++;
+      continue;
+    }
+    memcpy(scanned[count].rom, addr, 8);
+    scanned[count].raw_temp = NAN;
+    count++;
+  }
+  // Determined again after every begin(): a probe found on a later scan may be powered
+  // differently than the ones found at boot.
+  // With external power the conversion is waited for in measure_lens_probes() by sleeping and
   // polling - the library's own wait is a yield() busy-loop that kept ~60 % of core 1 busy for
   // nothing (found via the workload measurement; core 1 is ~9 % busy without it). With parasite
   // power the poll isn't usable (the bus is held for the conversion), so the library keeps waiting
   // itself - its delay()-based path for parasite mode sleeps anyway.
-  dallas_sensors.setWaitForConversion(dallas_sensors.isParasitePowerMode());
-  is_ds18b20_available = (dallas_sensors.getDeviceCount() > 0);
-  if (!is_ds18b20_available) {
+  const bool parasite = dallas_sensors.isParasitePowerMode();
+  dallas_sensors.setWaitForConversion(parasite);
+  is_ds18b20_available = (count > 0);
+
+  // found_probes[].rom is only written here, under onewire_mutex, so reading it needs no other lock.
+  bool changed = (count != found_probe_count);
+  for (int i = 0; !changed && i < count; i++) {
+    changed = memcmp(scanned[i].rom, found_probes[i].rom, 8) != 0;
+  }
+  bool added = false;
+  for (int i = 0; i < count; i++) {
+    bool known = false;
+    for (int j = 0; j < found_probe_count; j++) {
+      if (memcmp(scanned[i].rom, found_probes[j].rom, 8) == 0) { known = true; break; }
+    }
+    if (!known) { added = true; break; }
+  }
+
+  if (changed) {
+    for (int h = 0; h < MAX_DEW_HEATERS; h++) {
+      lens_filter[h].reset();
+      memset(lens_filter_rom[h], 0, 8);
+    }
+  }
+
+  xSemaphoreTake(found_probes_mutex, portMAX_DELAY);
+  if (changed) {
+    memcpy(found_probes, scanned, sizeof(scanned));
+    found_probe_count = count;
+  }
+  bus_parasite = parasite;
+  xSemaphoreGive(found_probes_mutex);
+
+  bool log_not_found = false;
+  if (count == 0) {
+    log_not_found = !lens_probe_not_found_logged;
+    lens_probe_not_found_logged = true;
+  } else {
+    lens_probe_not_found_logged = false;
+  }
+  xSemaphoreGive(onewire_mutex);
+
+  if (invalid > 0 && (at_boot || changed)) {
+    log_line_locked("{\"warn\":\"DS18B20 with invalid ROM CRC ignored\"}");
+  }
+  if (log_not_found) {
     log_line_locked("{\"warn\":\"DS18B20 sensor not found\"}");
   }
+  if (added && !at_boot) {
+    log_line_locked("{\"warn\":\"DS18B20 probe found on rescan\"}");
+  }
+}
+
+// One measurement cycle over all found probes: a single requestTemperatures() (all probes convert
+// in parallel), then every probe is read into the found list (raw, for the hand test) and each
+// heater's probe goes through that heater's median filter plus the offset.
+// Legacy mode (no probe assigned to a heater): every heater uses the first probe found plus the
+// old lens offset "so"."dt", like firmware without lens probe assignment did.
+// Otherwise each heater uses its assigned probe plus that probe's offset; a heater without an
+// assigned or readable probe gets NaN - dew_control then keeps it off.
+static void measure_lens_probes() {
+  LensProbeConfig assigned[MAX_LENS_PROBES];
+  float legacy_offset;
+  xSemaphoreTake(config_mutex, portMAX_DELAY);
+  memcpy(assigned, config.lens_probes, sizeof(assigned));
+  legacy_offset = config.sensor_offsets.ds18b20_temp;
+  xSemaphoreGive(config_mutex);
+  const bool legacy = lensProbesLegacy(assigned);
+
+  xSemaphoreTake(onewire_mutex, portMAX_DELAY);
+  const int count = found_probe_count;
+  float raw[MAX_FOUND_PROBES];
+  for (int i = 0; i < MAX_FOUND_PROBES; i++) raw[i] = DEVICE_DISCONNECTED_C;
+
+  if (count > 0) {
+    dallas_sensors.requestTemperatures();
+    if (!dallas_sensors.getWaitForConversion()) {
+      // Sleep between polls instead of spinning; the read happens as soon as the sensor reports the
+      // conversion done, exactly like the library's own wait. The cap leaves room above the 750ms
+      // a 12-bit conversion needs - on a timeout the scratchpad read below behaves as it always did.
+      const unsigned long conversion_start = millis();
+      while (!dallas_sensors.isConversionComplete() && (millis() - conversion_start) < 800) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+      }
+    }
+    for (int i = 0; i < count; i++) {
+      raw[i] = dallas_sensors.getTempC(found_probes[i].rom);
+    }
+
+    xSemaphoreTake(found_probes_mutex, portMAX_DELAY);
+    for (int i = 0; i < count; i++) {
+      found_probes[i].raw_temp = (raw[i] == DEVICE_DISCONNECTED_C) ? NAN : raw[i];
+    }
+    xSemaphoreGive(found_probes_mutex);
+  }
+
+  bool missing = (count == 0);
+  float lens[MAX_DEW_HEATERS];
+  for (int h = 0; h < MAX_DEW_HEATERS; h++) {
+    lens[h] = NAN;
+    uint8_t want_rom[8] = {0};
+    float offset = 0.0f;
+    int idx = -1; // index into found_probes of the probe this heater uses
+    if (legacy) {
+      if (count > 0) {
+        idx = 0;
+        memcpy(want_rom, found_probes[0].rom, 8);
+        offset = legacy_offset;
+      }
+    } else {
+      const LensProbeConfig* lp = NULL;
+      for (int k = 0; k < MAX_LENS_PROBES; k++) {
+        if (!lensProbeIsEmpty(assigned[k]) && assigned[k].heater == h) { lp = &assigned[k]; break; }
+      }
+      if (lp != NULL) {
+        memcpy(want_rom, lp->rom, 8);
+        offset = lp->offset;
+        for (int i = 0; i < count; i++) {
+          if (memcmp(found_probes[i].rom, lp->rom, 8) == 0) { idx = i; break; }
+        }
+        if (idx < 0) missing = true; // assigned, but not on the bus
+      }
+    }
+    // Probe changed (assignment changed or removed, other first probe): the old probe's samples
+    // must not feed the new one.
+    if (memcmp(lens_filter_rom[h], want_rom, 8) != 0) {
+      lens_filter[h].reset();
+      memcpy(lens_filter_rom[h], want_rom, 8);
+    }
+    if (idx < 0) continue;
+    if (raw[idx] == DEVICE_DISCONNECTED_C) {
+      missing = true;
+      lens_filter[h].reset();
+      continue;
+    }
+    lens[h] = lens_filter[h].add_reading(raw[idx], SENSOR_MEDIAN_WINDOW) + offset;
+  }
+  lens_probe_missing = missing;
+
+  if (xSemaphoreTake(sensor_cache_mutex, (TickType_t)10) == pdTRUE) {
+    for (int h = 0; h < MAX_DEW_HEATERS; h++) sensor_cache.lens_temperature[h] = lens[h];
+    sensor_cache.lens_legacy = legacy;
+    xSemaphoreGive(sensor_cache_mutex);
+  }
+  xSemaphoreGive(onewire_mutex);
+}
+
+void rescan_lens_probes() {
+  scan_lens_probes();
+  measure_lens_probes();
+}
+
+void get_lens_probes_json(JsonDocument& doc) {
+  LensProbeConfig assigned[MAX_LENS_PROBES];
+  xSemaphoreTake(config_mutex, portMAX_DELAY);
+  memcpy(assigned, config.lens_probes, sizeof(assigned));
+  xSemaphoreGive(config_mutex);
+
+  FoundProbe snapshot[MAX_FOUND_PROBES];
+  int count = 0;
+  bool parasite = false;
+  xSemaphoreTake(found_probes_mutex, portMAX_DELAY);
+  count = found_probe_count;
+  memcpy(snapshot, found_probes, sizeof(snapshot));
+  parasite = bus_parasite;
+  xSemaphoreGive(found_probes_mutex);
+
+  JsonArray arr = doc["probes"].to<JsonArray>();
+  for (int i = 0; i < count; i++) {
+    char id[17];
+    romToHex(snapshot[i].rom, id);
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = String(id);
+    o["t"] = round(snapshot[i].raw_temp * 10) / 10.0; // NaN -> null
+    int h = -1;
+    for (int k = 0; k < MAX_LENS_PROBES; k++) {
+      if (!lensProbeIsEmpty(assigned[k]) && memcmp(assigned[k].rom, snapshot[i].rom, 8) == 0) {
+        h = assigned[k].heater;
+        break;
+      }
+    }
+    o["h"] = h;
+  }
+  doc["legacy"] = lensProbesLegacy(assigned);
+  doc["parasite"] = parasite;
 }
 
 void update_sensor_cache() {
@@ -500,34 +750,20 @@ void update_sensor_cache() {
     }
   }
 
-  // --- DS18B20 Update ---
-  if (is_ds18b20_available && (current_millis - last_ds18b20_update >= DS18B20_INTERVAL_MS)) {
-    last_ds18b20_update = current_millis;
-    dallas_sensors.requestTemperatures();
-    if (!dallas_sensors.getWaitForConversion()) {
-      // Sleep between polls instead of spinning; the read happens as soon as the sensor reports the
-      // conversion done, exactly like the library's own wait. The cap leaves room above the 750ms
-      // a 12-bit conversion needs - on a timeout the scratchpad read below behaves as it always did.
-      const unsigned long conversion_start = millis();
-      while (!dallas_sensors.isConversionComplete() && (millis() - conversion_start) < 800) {
-        vTaskDelay(pdMS_TO_TICKS(5));
-      }
-    }
-    float tempC = dallas_sensors.getTempCByIndex(0);
-    if(tempC != DEVICE_DISCONNECTED_C) {
-      float final_ds18b20_temp = ds18b20_temp_filter.add_reading(tempC, SENSOR_MEDIAN_WINDOW);
+  // --- Rescan of missing DS18B20 lens probes ---
+  // No probe found, or the probe a heater would use is missing or did not answer (see
+  // lens_probe_missing) - regardless of the heater's mode, so a probe comes back for the live
+  // values too. Finds a probe plugged in after boot or swapped, without a reboot.
+  if (lens_probe_missing && (current_millis - last_lens_probe_rescan_ms >= LENS_PROBE_RESCAN_MS)) {
+    last_lens_probe_rescan_ms = current_millis;
+    scan_lens_probes();
+  }
 
-      if(xSemaphoreTake(sensor_cache_mutex, (TickType_t)10) == pdTRUE) {
-        sensor_cache.ds18b20_temperature = final_ds18b20_temp + offsets.ds18b20_temp;
-        xSemaphoreGive(sensor_cache_mutex);
-      }
-    } else {
-      // Device disconnected
-      if(xSemaphoreTake(sensor_cache_mutex, (TickType_t)10) == pdTRUE) {
-        sensor_cache.ds18b20_temperature = NAN;
-        xSemaphoreGive(sensor_cache_mutex);
-      }
-    }
+  // --- DS18B20 Update ---
+  // Runs without a probe too: measure_lens_probes() then skips the bus and reports NaN.
+  if (current_millis - last_ds18b20_update >= DS18B20_INTERVAL_MS) {
+    last_ds18b20_update = current_millis;
+    measure_lens_probes();
   }
 }
 
@@ -579,8 +815,15 @@ void get_sensor_values_json(JsonDocument& doc) {
   doc["t_amb"] = round(values.sht_temperature * 10) / 10.0;
   doc["h_amb"] = round(values.sht_humidity * 10) / 10.0;
   doc["d"] = round(values.sht_dew_point * 10) / 10.0;
-  doc["t_lens"] = round(values.ds18b20_temperature * 10) / 10.0;
-  
+  doc["t_lens"] = round(values.lens_temperature[0] * 10) / 10.0;
+  // In legacy mode both heaters use the same probe, so a second lens temperature would only
+  // duplicate t_lens - it is reported as null instead.
+  if (values.lens_legacy) {
+    doc["t_lens2"] = nullptr;
+  } else {
+    doc["t_lens2"] = round(values.lens_temperature[1] * 10) / 10.0;
+  }
+
   doc["pwm1"] = get_heater_power(0);
   doc["pwm2"] = get_heater_power(1);
   // Box-wide (not per-heater) current-limit ramp status - see dew_control.h. Reported here,

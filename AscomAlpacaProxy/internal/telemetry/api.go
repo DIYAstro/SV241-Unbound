@@ -55,6 +55,9 @@ type DataPoint struct {
 	// recorded, 0 otherwise (including rows predating the feature) - added for GitHub issue #9's
 	// drift investigation, same always-present treatment as "cl" (not omitempty/optional).
 	SensorDryingActive int `json:"sd"`
+	// TempLens2 is the lens probe of dew heater 2 - null in legacy mode (no probe assigned), while
+	// that probe has no reading, and for rows recorded before it existed (a gap, not 0 °C).
+	TempLens2 *float64 `json:"lens2"`
 }
 
 // HandleGetHistory reads from the DB and returns JSON data.
@@ -154,6 +157,7 @@ func HandleGetHistory(w http.ResponseWriter, r *http.Request) {
 			WeatherCloudCover:    r.WeatherCloudCover,
 			WeatherPrecipitation: r.WeatherPrecipitation,
 			SensorDryingActive:   r.SensorDryingActive,
+			TempLens2:            r.TempLens2,
 		})
 	}
 
@@ -192,9 +196,10 @@ func deviceLabel(serial string) string {
 	return serial
 }
 
-// formatNullableFloat renders a possibly-nil weather field as empty (not "0") when the Open-Meteo
-// recording feature was off or hadn't fetched anything yet for that row - 0 is itself a plausible
-// real reading for several of these fields, so it must not stand in for "no data".
+// formatNullableFloat renders a possibly-nil field as empty (not "0"): a weather field when the
+// Open-Meteo recording feature was off or hadn't fetched anything yet for that row, t_lens2 in
+// legacy mode or for old rows - 0 is itself a plausible real reading for several of these fields,
+// so it must not stand in for "no data".
 func formatNullableFloat(v *float64) string {
 	if v == nil {
 		return ""
@@ -255,7 +260,7 @@ func HandleDownloadCSV(w http.ResponseWriter, r *http.Request) {
 		"pwm1": true, "pwm2": true,
 		"dc1": true, "dc2": true, "dc3": true, "dc4": true, "dc5": true,
 		"usbc12": true, "usb345": true, "adj_conv": true,
-		"cl": true, "sd": true,
+		"cl": true, "sd": true, "t_lens2": true,
 		"weather_temp": true, "weather_humidity": true, "weather_dew_point": true,
 		"weather_pressure": true, "weather_wind_speed": true, "weather_wind_direction": true,
 		"weather_wind_gust": true, "weather_cloud_cover": true, "weather_precipitation": true,
@@ -284,6 +289,7 @@ func HandleDownloadCSV(w http.ResponseWriter, r *http.Request) {
 			"weather_temp", "weather_humidity", "weather_dew_point", "weather_pressure",
 			"weather_wind_speed", "weather_wind_direction", "weather_wind_gust",
 			"weather_cloud_cover", "weather_precipitation",
+			"t_lens2", // appended last so existing columns keep their position
 		}
 	}
 
@@ -328,6 +334,8 @@ func HandleDownloadCSV(w http.ResponseWriter, r *http.Request) {
 				val = fmt.Sprintf("%v", r.DewPoint)
 			case "t_lens":
 				val = fmt.Sprintf("%v", r.TempLens)
+			case "t_lens2":
+				val = formatNullableFloat(r.TempLens2)
 			case "pwm1":
 				val = fmt.Sprintf("%d", r.PWM1)
 			case "pwm2":
